@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-configuration-migration — config format migration planner.
 //!
 //! Detects source format (INI/sysctl/json/hosts/custom key=value),
