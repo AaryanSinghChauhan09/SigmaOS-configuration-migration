@@ -1,251 +1,243 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-configuration-migration: configuration migration component model.
+//! SigmaOS-configuration-migration — config format migration planner.
 //!
-//! Real implementation: configurations, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Detects source format (INI/sysctl/json/hosts/custom key=value),
+//! plans a migration to a target format, and emits the transformed
+//! document with per-key mapping report.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Configuration {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceFormat {
+    Ini,
+    Sysctl,
+    Json,
+    Hosts,
+    KeyValue,
+    Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetFormat {
+    Ini,
+    Sysctl,
+    KeyValue,
+    Json,
 }
 
-#[derive(Debug)]
-pub enum ConfigurationMigrationError {
-    EmptyConfigurationName,
-    DuplicateConfiguration(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+#[derive(Debug, Clone)]
+pub struct MigrationPlan {
+    pub source: SourceFormat,
+    pub target: TargetFormat,
+    pub entries: Vec<(String, String)>, // flattened key → value
+    pub unmapped: Vec<String>,          // keys that couldn't convert
 }
 
-impl fmt::Display for ConfigurationMigrationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyConfigurationName => write!(f, "configuration name must not be empty"),
-            Self::DuplicateConfiguration(id) => write!(f, "duplicate configuration {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Flatten INI to key→value with section prefix "section.key".
+pub fn flatten_ini(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].to_string();
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = if section.is_empty() {
+                k.trim().to_string()
+            } else {
+                format!("{section}.{}", k.trim())
+            };
+            out.push((key, v.trim().to_string()));
         }
     }
+    out
 }
 
-impl std::error::Error for ConfigurationMigrationError {}
-
-pub struct ConfigurationMigration {
-    pub name: String,
-    configurations: BTreeMap<String, Configuration>,
-    events: BTreeMap<String, Event>,
+/// Flatten sysctl.conf: "net.ipv4.ip_forward = 1" → key/value.
+pub fn flatten_sysctl(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            Some((k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect()
 }
 
-impl ConfigurationMigration {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            configurations: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
+/// Flatten key=value files (no section).
+pub fn flatten_keyvalue(text: &str) -> Vec<(String, String)> {
+    flatten_ini(text)
+        .into_iter()
+        .filter(|(k, _)| !k.contains('.'))
+        .collect()
+}
 
-    pub fn add_configuration(
-        &mut self,
-        item: Configuration,
-    ) -> Result<(), ConfigurationMigrationError> {
-        if item.name.trim().is_empty() {
-            return Err(ConfigurationMigrationError::EmptyConfigurationName);
-        }
-        let id = item.id.clone();
-        if self.configurations.contains_key(&id) {
-            return Err(ConfigurationMigrationError::DuplicateConfiguration(
-                id.clone(),
-            ));
-        }
-        self.configurations.insert(id, item);
-        Ok(())
+/// Detect source format from content.
+pub fn detect_source(name: &str, text: &str) -> SourceFormat {
+    let n = name.to_lowercase();
+    if n.ends_with(".json") {
+        return SourceFormat::Json;
     }
+    if n.contains("sysctl") {
+        return SourceFormat::Sysctl;
+    }
+    if n.contains("hosts") {
+        return SourceFormat::Hosts;
+    }
+    if text
+        .lines()
+        .any(|l| l.trim().starts_with('[') && l.trim().ends_with(']'))
+    {
+        return SourceFormat::Ini;
+    }
+    if text.lines().any(|l| l.contains('=') && l.contains('.')) {
+        return SourceFormat::Sysctl;
+    }
+    if text.lines().any(|l| l.contains('=')) {
+        return SourceFormat::KeyValue;
+    }
+    SourceFormat::Unknown
+}
 
-    pub fn configuration_count(&self) -> usize {
-        self.configurations.len()
-    }
-
-    pub fn get_configuration(&self, id: &str) -> Option<&Configuration> {
-        self.configurations.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ConfigurationMigrationError> {
-        if event.subject.trim().is_empty() {
-            return Err(ConfigurationMigrationError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn configurations(&self) -> impl Iterator<Item = &Configuration> {
-        self.configurations.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.configurations.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ConfigurationMigrationError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ConfigurationMigrationError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ConfigurationMigrationError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_configuration(Configuration {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Build migration plan: flatten source → target renderer.
+pub fn plan(
+    source: SourceFormat,
+    target: TargetFormat,
+    entries: Vec<(String, String)>,
+) -> MigrationPlan {
+    let mut unmapped = Vec::new();
+    // sysctl target requires dotted keys
+    if target == TargetFormat::Sysctl {
+        for (k, _) in &entries {
+            if !k.contains('.') {
+                unmapped.push(k.clone());
             }
         }
-        Ok(store)
     }
+    MigrationPlan {
+        source,
+        target,
+        entries,
+        unmapped,
+    }
+}
+
+/// Render plan to target format.
+pub fn render(p: &MigrationPlan) -> String {
+    match p.target {
+        TargetFormat::Ini => {
+            let mut by_section: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            for (k, v) in &p.entries {
+                let (sec, key) = if let Some((s, k)) = k.split_once('.') {
+                    (s.to_string(), k.to_string())
+                } else {
+                    (String::new(), k.clone())
+                };
+                by_section.entry(sec).or_default().push((key, v.clone()));
+            }
+            let mut out = String::new();
+            for (sec, kvs) in by_section {
+                if !sec.is_empty() {
+                    out.push_str(&format!("[{sec}]\n"));
+                }
+                for (k, v) in kvs {
+                    out.push_str(&format!("{k}={v}\n"));
+                }
+                out.push('\n');
+            }
+            out
+        }
+        TargetFormat::Sysctl => {
+            let mut out = String::new();
+            for (k, v) in &p.entries {
+                if !p.unmapped.contains(k) {
+                    out.push_str(&format!("{k} = {v}\n"));
+                }
+            }
+            out
+        }
+        TargetFormat::KeyValue => p
+            .entries
+            .iter()
+            .map(|(k, v)| format!("{k}={v}\n"))
+            .collect(),
+        TargetFormat::Json => {
+            let mut out = String::from("{\n");
+            for (i, (k, v)) in p.entries.iter().enumerate() {
+                let comma = if i + 1 < p.entries.len() { "," } else { "" };
+                out.push_str(&format!("  \"{k}\": \"{v}\"{comma}\n"));
+            }
+            out.push_str("}\n");
+            out
+        }
+    }
+}
+
+/// Full migration: detect → flatten → plan → render.
+pub fn migrate(name: &str, text: &str, target: TargetFormat) -> Result<String, String> {
+    let source = detect_source(name, text);
+    let entries = match source {
+        SourceFormat::Ini => flatten_ini(text),
+        SourceFormat::Sysctl => flatten_sysctl(text),
+        SourceFormat::KeyValue => flatten_keyvalue(text),
+        SourceFormat::Json | SourceFormat::Hosts | SourceFormat::Unknown => {
+            return Err(format!("unsupported source format: {source:?}"));
+        }
+    };
+    let plan = plan(source, target, entries);
+    Ok(render(&plan))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_configuration(id: &str, name: &str) -> Configuration {
-        Configuration {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn flatten_ini_sections_t() {
+        let t = "[server]\nhost=example.com\nport=8080\n\n[client]\ntimeout=30\n";
+        let v = flatten_ini(t);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0].0, "server.host");
+        assert_eq!(v[2].0, "client.timeout");
     }
 
     #[test]
-    fn test_create() {
-        let m = ConfigurationMigration::new("ConfigurationMigration");
-        assert_eq!(m.name, "ConfigurationMigration");
-        assert_eq!(m.configuration_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn flatten_sysctl_t() {
+        let t = "net.ipv4.ip_forward = 1\n# comment\nkernel.hostname = test\n";
+        let v = flatten_sysctl(t);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], ("net.ipv4.ip_forward".to_string(), "1".to_string()));
     }
 
     #[test]
-    fn test_add_configuration() {
-        let mut m = ConfigurationMigration::new("ConfigurationMigration");
-        m.add_configuration(sample_configuration("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.configuration_count(), 1);
-        assert!(m.get_configuration("a1").is_some());
+    fn detect_formats_t() {
+        assert_eq!(detect_source("x.ini", "[s]\nk=v\n"), SourceFormat::Ini);
+        assert_eq!(
+            detect_source("sysctl.conf", "a.b = 1\n"),
+            SourceFormat::Sysctl
+        );
+        assert_eq!(
+            detect_source("app.conf", "key=value\n"),
+            SourceFormat::KeyValue
+        );
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ConfigurationMigration::new("ConfigurationMigration");
-        assert!(m
-            .add_configuration(sample_configuration("x", "   "))
-            .is_err());
+    fn migrate_ini_to_json_t() {
+        let t = "[s]\nk=v\n";
+        let out = migrate("x.ini", t, TargetFormat::Json).unwrap();
+        assert!(out.contains("\"s.k\": \"v\""));
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ConfigurationMigration::new("ConfigurationMigration");
-        m.add_configuration(sample_configuration("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_configuration(sample_configuration("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ConfigurationMigration::new("ConfigurationMigration");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn migrate_sysctl_unmapped_t() {
+        let t = "plain = 1\nnet.ip = 2\n";
+        let out = migrate("sysctl.conf", t, TargetFormat::Sysctl).unwrap();
+        assert!(out.contains("net.ip = 2"));
+        assert!(!out.contains("plain"));
     }
 }
