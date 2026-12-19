@@ -1,6 +1,6 @@
 ---
 name: sigmaos-configuration-migration-maintenance
-description: Maintain SigmaOS-configuration-migration (system): Configuration Migration
+description: "Maintain SigmaOS-configuration-migration (system): Configuration Migration"
 ---
 
 # SigmaOS-configuration-migration Maintenance & Parity Skill
