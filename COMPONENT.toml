@@ -7,7 +7,7 @@ description = "Configuration Migration"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-configuration-migration"]
 depends_on = []
 
 [maturity]
