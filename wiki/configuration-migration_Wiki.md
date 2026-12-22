@@ -4,7 +4,7 @@ Configuration Migration
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-configuration-migration`
 - **Maturity:** Implemented
 - **Language:** rust
 
