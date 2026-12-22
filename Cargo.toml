@@ -3,7 +3,7 @@ name = "SigmaOS-configuration-migration"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS configuration-migration component - installer"
+description = "Config format migration planner."
 
 [lib]
 name = "configuration_migration"
