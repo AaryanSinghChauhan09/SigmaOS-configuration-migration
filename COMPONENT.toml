@@ -3,7 +3,7 @@ name = "SigmaOS-configuration-migration"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Configuration Migration"
+description = "Config format migration planner."
 upstream = []
 
 [contract]

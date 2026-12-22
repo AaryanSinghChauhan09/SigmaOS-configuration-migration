@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Configuration Migration
+- **Description:** Config format migration planner.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-configuration-migration` · Version `0.1.0` · Kind `installer` · Category `Installer`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

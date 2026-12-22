@@ -1,10 +1,10 @@
 # SigmaOS-configuration-migration
 
-Configuration Migration
+Config format migration planner.
 
 ## Overview
 
-`SigmaOS-configuration-migration` — Configuration Migration. It follows the fleet-wide
+`SigmaOS-configuration-migration` — Config format migration planner.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

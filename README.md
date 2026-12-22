@@ -1,6 +1,6 @@
 # SigmaOS-configuration-migration
 
-- **Description:** Configuration Migration
+- **Description:** Config format migration planner.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~298 non-empty LOC
 - **Tests:** `tests/` present

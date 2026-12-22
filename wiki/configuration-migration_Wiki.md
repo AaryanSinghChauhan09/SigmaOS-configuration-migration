@@ -1,6 +1,6 @@
 # SigmaOS-configuration-migration Component Wiki
 
-Configuration Migration
+Config format migration planner.
 
 ## Component contract
 
